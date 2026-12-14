@@ -1,5 +1,6 @@
 """Flask application for managing a music festival."""
 
+import os
 from datetime import date, datetime
 from functools import wraps
 from math import isfinite
@@ -20,7 +21,7 @@ import api_client as data
 
 
 app = Flask(__name__)
-app.secret_key = "cle-de-developpement-a-remplacer"
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "cle-de-developpement-a-remplacer")
 
 # These lists control both navigation visibility and route access.
 MODULES_PAR_ROLE = {
@@ -606,4 +607,8 @@ def erreur_api(erreur):
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "5000")),
+        debug=os.getenv("FLASK_DEBUG", "true").lower() == "true",
+    )

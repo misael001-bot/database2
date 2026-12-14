@@ -1,10 +1,11 @@
-"""Database layer for Stage & Sounds (musicfestivaldb).
+"""PostgreSQL database layer with real SQL queries for Stage & Sounds (musicfestivaldb).
 
 How it works:
-- Reads SUPABASE_URL and SUPABASE_KEY from .env (in project root or backend/).
-- When both are present, every query goes directly to your Supabase tables
-  (roles, users, festivals, artists, concerts, concert_artists, tickets).
-- When empty, it falls back to in-memory demo data with the exact same structure.
+- Reads DATABASE_URL from .env (in the project root or backend/).
+- When DATABASE_URL is set, every function executes real parameterized SQL
+  queries against your Supabase PostgreSQL database using psycopg.
+- When DATABASE_URL is empty, it falls back to in-memory demo data so the
+  app still runs for local testing.
 """
 
 from copy import deepcopy
@@ -14,18 +15,27 @@ from dotenv import load_dotenv
 load_dotenv()
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
-supabase = None
-if SUPABASE_URL and SUPABASE_KEY:
-    from supabase import create_client
+if DATABASE_URL:
+    import psycopg
+    from psycopg.rows import dict_row
 
-    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+def _get_connection():
+    """Open a PostgreSQL connection returning rows as Python dictionaries."""
+    kwargs = {"row_factory": dict_row, "prepare_threshold": None}
+    if "supabase" in DATABASE_URL and "sslmode=" not in DATABASE_URL:
+        kwargs["sslmode"] = "require"
+    return psycopg.connect(DATABASE_URL, **kwargs)
+
+
+def is_supabase_connected():
+    return bool(DATABASE_URL)
 
 
 # ------------------------------------------------------------------
-# Demo data (mirrors your SQL seed data when Supabase is not connected)
+# Demo data (used only when DATABASE_URL is not set)
 # ------------------------------------------------------------------
 
 ROLES = [
@@ -127,10 +137,6 @@ TICKETS = [
 ]
 
 
-# ------------------------------------------------------------------
-# Helper functions
-# ------------------------------------------------------------------
-
 def _next_id(rows, pk_name):
     return max((row[pk_name] for row in rows), default=0) + 1
 
@@ -139,8 +145,10 @@ def _find_by_pk(rows, pk_name, value):
     return next((row for row in rows if row[pk_name] == value), None)
 
 
-def is_supabase_connected():
-    return supabase is not None
+def _attach_role_name(user_row, roles_by_id):
+    safe_user = {k: v for k, v in user_row.items() if k != "password"}
+    safe_user["role_name"] = roles_by_id.get(safe_user["role_id"], "Unknown")
+    return safe_user
 
 
 # ------------------------------------------------------------------
@@ -148,15 +156,21 @@ def is_supabase_connected():
 # ------------------------------------------------------------------
 
 def get_roles():
-    if supabase:
-        return supabase.table("roles").select("*").order("role_id").execute().data
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                "SELECT role_id, role_name FROM roles ORDER BY role_id"
+            ).fetchall()
     return deepcopy(ROLES)
 
 
 def get_role_by_id(role_id):
-    if supabase:
-        rows = supabase.table("roles").select("*").eq("role_id", role_id).execute().data
-        return rows[0] if rows else None
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                "SELECT role_id, role_name FROM roles WHERE role_id = %s",
+                (role_id,),
+            ).fetchone()
     role = _find_by_pk(ROLES, "role_id", role_id)
     return deepcopy(role) if role else None
 
@@ -165,67 +179,55 @@ def get_role_by_id(role_id):
 # USERS
 # ------------------------------------------------------------------
 
-def _attach_role_name(user_row, roles_by_id):
-    safe_user = {k: v for k, v in user_row.items() if k != "password"}
-    safe_user["role_name"] = roles_by_id.get(safe_user["role_id"], "Unknown")
-    return safe_user
+_USER_SELECT_SQL = """
+    SELECT u.user_id, u.username, u.full_name, u.email, u.role_id,
+           COALESCE(r.role_name, 'Unknown') AS role_name
+    FROM users u
+    LEFT JOIN roles r ON u.role_id = r.role_id
+"""
 
 
 def get_users():
-    roles_by_id = {role["role_id"]: role["role_name"] for role in get_roles()}
-    if supabase:
-        rows = (
-            supabase.table("users")
-            .select("user_id, username, full_name, email, role_id")
-            .order("user_id")
-            .execute()
-            .data
-        )
-        return [_attach_role_name(row, roles_by_id) for row in rows]
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(f"{_USER_SELECT_SQL} ORDER BY u.user_id").fetchall()
+    roles_by_id = {role["role_id"]: role["role_name"] for role in ROLES}
     return [_attach_role_name(user, roles_by_id) for user in USERS]
 
 
 def get_user_by_id(user_id):
-    roles_by_id = {role["role_id"]: role["role_name"] for role in get_roles()}
-    if supabase:
-        rows = (
-            supabase.table("users")
-            .select("user_id, username, full_name, email, role_id")
-            .eq("user_id", user_id)
-            .execute()
-            .data
-        )
-        return _attach_role_name(rows[0], roles_by_id) if rows else None
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                f"{_USER_SELECT_SQL} WHERE u.user_id = %s",
+                (user_id,),
+            ).fetchone()
+    roles_by_id = {role["role_id"]: role["role_name"] for role in ROLES}
     user = _find_by_pk(USERS, "user_id", user_id)
     return _attach_role_name(user, roles_by_id) if user else None
 
 
 def get_user_by_username(username):
-    roles_by_id = {role["role_id"]: role["role_name"] for role in get_roles()}
-    if supabase:
-        rows = (
-            supabase.table("users")
-            .select("user_id, username, full_name, email, role_id")
-            .eq("username", username)
-            .execute()
-            .data
-        )
-        return _attach_role_name(rows[0], roles_by_id) if rows else None
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                f"{_USER_SELECT_SQL} WHERE u.username = %s",
+                (username,),
+            ).fetchone()
+    roles_by_id = {role["role_id"]: role["role_name"] for role in ROLES}
     user = next((u for u in USERS if u["username"] == username), None)
     return _attach_role_name(user, roles_by_id) if user else None
 
 
 def authenticate_user(username, password):
-    if supabase:
-        rows = (
-            supabase.table("users")
-            .select("user_id")
-            .eq("username", username)
-            .eq("password", password)
-            .execute()
-            .data
-        )
-        return get_user_by_id(rows[0]["user_id"]) if rows else None
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM users WHERE username = %s AND password = %s",
+                (username, password),
+            ).fetchone()
+        return get_user_by_id(row["user_id"]) if row else None
+
     user = next(
         (u for u in USERS if u["username"] == username and u["password"] == password),
         None,
@@ -234,19 +236,16 @@ def authenticate_user(username, password):
 
 
 def add_user(username, password, full_name, email, role_id):
-    if supabase:
-        created = (
-            supabase.table("users")
-            .insert({
-                "username": username,
-                "password": password,
-                "full_name": full_name,
-                "email": email,
-                "role_id": role_id,
-            })
-            .execute()
-            .data[0]
-        )
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            created = conn.execute(
+                """
+                INSERT INTO users (username, password, full_name, email, role_id)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING user_id
+                """,
+                (username, password, full_name, email, role_id),
+            ).fetchone()
         return get_user_by_id(created["user_id"])
 
     user = {
@@ -262,19 +261,29 @@ def add_user(username, password, full_name, email, role_id):
 
 
 def update_user(user_id, username, password, full_name, email, role_id):
-    if supabase:
-        if not get_user_by_id(user_id):
-            return None
-        fields = {
-            "username": username,
-            "full_name": full_name,
-            "email": email,
-            "role_id": role_id,
-        }
-        if password:
-            fields["password"] = password
-        supabase.table("users").update(fields).eq("user_id", user_id).execute()
-        return get_user_by_id(user_id)
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            if password:
+                updated = conn.execute(
+                    """
+                    UPDATE users
+                    SET username = %s, password = %s, full_name = %s, email = %s, role_id = %s
+                    WHERE user_id = %s
+                    RETURNING user_id
+                    """,
+                    (username, password, full_name, email, role_id, user_id),
+                ).fetchone()
+            else:
+                updated = conn.execute(
+                    """
+                    UPDATE users
+                    SET username = %s, full_name = %s, email = %s, role_id = %s
+                    WHERE user_id = %s
+                    RETURNING user_id
+                    """,
+                    (username, full_name, email, role_id, user_id),
+                ).fetchone()
+        return get_user_by_id(updated["user_id"]) if updated else None
 
     user = _find_by_pk(USERS, "user_id", user_id)
     if not user:
@@ -291,11 +300,13 @@ def update_user(user_id, username, password, full_name, email, role_id):
 
 
 def delete_user(user_id):
-    if supabase:
-        if not get_user_by_id(user_id):
-            return False
-        supabase.table("users").delete().eq("user_id", user_id).execute()
-        return True
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            deleted = conn.execute(
+                "DELETE FROM users WHERE user_id = %s RETURNING user_id",
+                (user_id,),
+            ).fetchone()
+        return deleted is not None
 
     global USERS
     before = len(USERS)
@@ -308,32 +319,44 @@ def delete_user(user_id):
 # ------------------------------------------------------------------
 
 def get_festivals():
-    if supabase:
-        return supabase.table("festivals").select("*").order("festival_id").execute().data
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                SELECT festival_id, festival_name, location, start_date, end_date
+                FROM festivals
+                ORDER BY festival_id
+                """
+            ).fetchall()
     return deepcopy(FESTIVALS)
 
 
 def get_festival_by_id(festival_id):
-    if supabase:
-        rows = supabase.table("festivals").select("*").eq("festival_id", festival_id).execute().data
-        return rows[0] if rows else None
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                SELECT festival_id, festival_name, location, start_date, end_date
+                FROM festivals
+                WHERE festival_id = %s
+                """,
+                (festival_id,),
+            ).fetchone()
     festival = _find_by_pk(FESTIVALS, "festival_id", festival_id)
     return deepcopy(festival) if festival else None
 
 
 def add_festival(festival_name, location, start_date, end_date):
-    if supabase:
-        return (
-            supabase.table("festivals")
-            .insert({
-                "festival_name": festival_name,
-                "location": location,
-                "start_date": str(start_date),
-                "end_date": str(end_date),
-            })
-            .execute()
-            .data[0]
-        )
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                INSERT INTO festivals (festival_name, location, start_date, end_date)
+                VALUES (%s, %s, %s, %s)
+                RETURNING festival_id, festival_name, location, start_date, end_date
+                """,
+                (festival_name, location, str(start_date), str(end_date)),
+            ).fetchone()
 
     festival = {
         "festival_id": _next_id(FESTIVALS, "festival_id"),
@@ -347,21 +370,17 @@ def add_festival(festival_name, location, start_date, end_date):
 
 
 def update_festival(festival_id, festival_name, location, start_date, end_date):
-    if supabase:
-        if not get_festival_by_id(festival_id):
-            return None
-        return (
-            supabase.table("festivals")
-            .update({
-                "festival_name": festival_name,
-                "location": location,
-                "start_date": str(start_date),
-                "end_date": str(end_date),
-            })
-            .eq("festival_id", festival_id)
-            .execute()
-            .data[0]
-        )
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                UPDATE festivals
+                SET festival_name = %s, location = %s, start_date = %s, end_date = %s
+                WHERE festival_id = %s
+                RETURNING festival_id, festival_name, location, start_date, end_date
+                """,
+                (festival_name, location, str(start_date), str(end_date), festival_id),
+            ).fetchone()
 
     festival = _find_by_pk(FESTIVALS, "festival_id", festival_id)
     if not festival:
@@ -376,18 +395,36 @@ def update_festival(festival_id, festival_name, location, start_date, end_date):
 
 
 def delete_festival(festival_id):
-    if supabase:
-        if not get_festival_by_id(festival_id):
-            return False
-        # Delete child rows first so foreign keys without ON DELETE CASCADE never block deletion
-        concerts = supabase.table("concerts").select("concert_id").eq("festival_id", festival_id).execute().data
-        for concert in concerts:
-            cid = concert["concert_id"]
-            supabase.table("tickets").delete().eq("concert_id", cid).execute()
-            supabase.table("concert_artists").delete().eq("concert_id", cid).execute()
-        supabase.table("concerts").delete().eq("festival_id", festival_id).execute()
-        supabase.table("festivals").delete().eq("festival_id", festival_id).execute()
-        return True
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            with conn.transaction():
+                conn.execute(
+                    """
+                    DELETE FROM tickets
+                    WHERE concert_id IN (
+                        SELECT concert_id FROM concerts WHERE festival_id = %s
+                    )
+                    """,
+                    (festival_id,),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM concert_artists
+                    WHERE concert_id IN (
+                        SELECT concert_id FROM concerts WHERE festival_id = %s
+                    )
+                    """,
+                    (festival_id,),
+                )
+                conn.execute(
+                    "DELETE FROM concerts WHERE festival_id = %s",
+                    (festival_id,),
+                )
+                deleted = conn.execute(
+                    "DELETE FROM festivals WHERE festival_id = %s RETURNING festival_id",
+                    (festival_id,),
+                ).fetchone()
+        return deleted is not None
 
     global FESTIVALS, CONCERTS, CONCERT_ARTISTS, TICKETS
     if not _find_by_pk(FESTIVALS, "festival_id", festival_id):
@@ -405,27 +442,44 @@ def delete_festival(festival_id):
 # ------------------------------------------------------------------
 
 def get_artists():
-    if supabase:
-        return supabase.table("artists").select("*").order("artist_id").execute().data
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                SELECT artist_id, artist_name, genre, country
+                FROM artists
+                ORDER BY artist_id
+                """
+            ).fetchall()
     return deepcopy(ARTISTS)
 
 
 def get_artist_by_id(artist_id):
-    if supabase:
-        rows = supabase.table("artists").select("*").eq("artist_id", artist_id).execute().data
-        return rows[0] if rows else None
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                SELECT artist_id, artist_name, genre, country
+                FROM artists
+                WHERE artist_id = %s
+                """,
+                (artist_id,),
+            ).fetchone()
     artist = _find_by_pk(ARTISTS, "artist_id", artist_id)
     return deepcopy(artist) if artist else None
 
 
 def add_artist(artist_name, genre, country):
-    if supabase:
-        return (
-            supabase.table("artists")
-            .insert({"artist_name": artist_name, "genre": genre, "country": country})
-            .execute()
-            .data[0]
-        )
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                INSERT INTO artists (artist_name, genre, country)
+                VALUES (%s, %s, %s)
+                RETURNING artist_id, artist_name, genre, country
+                """,
+                (artist_name, genre, country),
+            ).fetchone()
 
     artist = {
         "artist_id": _next_id(ARTISTS, "artist_id"),
@@ -438,16 +492,17 @@ def add_artist(artist_name, genre, country):
 
 
 def update_artist(artist_id, artist_name, genre, country):
-    if supabase:
-        if not get_artist_by_id(artist_id):
-            return None
-        return (
-            supabase.table("artists")
-            .update({"artist_name": artist_name, "genre": genre, "country": country})
-            .eq("artist_id", artist_id)
-            .execute()
-            .data[0]
-        )
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                """
+                UPDATE artists
+                SET artist_name = %s, genre = %s, country = %s
+                WHERE artist_id = %s
+                RETURNING artist_id, artist_name, genre, country
+                """,
+                (artist_name, genre, country, artist_id),
+            ).fetchone()
 
     artist = _find_by_pk(ARTISTS, "artist_id", artist_id)
     if not artist:
@@ -457,12 +512,18 @@ def update_artist(artist_id, artist_name, genre, country):
 
 
 def delete_artist(artist_id):
-    if supabase:
-        if not get_artist_by_id(artist_id):
-            return False
-        supabase.table("concert_artists").delete().eq("artist_id", artist_id).execute()
-        supabase.table("artists").delete().eq("artist_id", artist_id).execute()
-        return True
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            with conn.transaction():
+                conn.execute(
+                    "DELETE FROM concert_artists WHERE artist_id = %s",
+                    (artist_id,),
+                )
+                deleted = conn.execute(
+                    "DELETE FROM artists WHERE artist_id = %s RETURNING artist_id",
+                    (artist_id,),
+                ).fetchone()
+        return deleted is not None
 
     global ARTISTS, CONCERT_ARTISTS
     if not _find_by_pk(ARTISTS, "artist_id", artist_id):
@@ -476,77 +537,91 @@ def delete_artist(artist_id):
 # CONCERTS
 # ------------------------------------------------------------------
 
+_CONCERT_SELECT_SQL = """
+    SELECT c.concert_id, c.festival_id, c.concert_name, c.concert_date, c.venue,
+           COALESCE(f.festival_name, 'Festival deleted') AS festival_name,
+           COALESCE(
+               ARRAY_AGG(a.artist_name ORDER BY ca.concert_artist_id)
+               FILTER (WHERE a.artist_name IS NOT NULL),
+               '{}'
+           ) AS artists
+    FROM concerts c
+    LEFT JOIN festivals f ON c.festival_id = f.festival_id
+    LEFT JOIN concert_artists ca ON c.concert_id = ca.concert_id
+    LEFT JOIN artists a ON ca.artist_id = a.artist_id
+"""
+
+
 def get_concerts():
-    festivals = {f["festival_id"]: f["festival_name"] for f in get_festivals()}
-    artists = {a["artist_id"]: a["artist_name"] for a in get_artists()}
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                f"""
+                {_CONCERT_SELECT_SQL}
+                GROUP BY c.concert_id, f.festival_name
+                ORDER BY c.concert_id
+                """
+            ).fetchall()
 
-    if supabase:
-        concerts_raw = supabase.table("concerts").select("*").order("concert_id").execute().data
-        links = supabase.table("concert_artists").select("*").execute().data
-    else:
-        concerts_raw = deepcopy(CONCERTS)
-        links = CONCERT_ARTISTS
-
+    festivals = {f["festival_id"]: f["festival_name"] for f in FESTIVALS}
+    artists = {a["artist_id"]: a["artist_name"] for a in ARTISTS}
     results = []
-    for concert in concerts_raw:
+    for concert in CONCERTS:
         item = dict(concert)
         item["festival_name"] = festivals.get(concert["festival_id"], "Festival deleted")
-        artist_ids = [link["artist_id"] for link in links if link["concert_id"] == concert["concert_id"]]
+        artist_ids = [
+            link["artist_id"]
+            for link in CONCERT_ARTISTS
+            if link["concert_id"] == concert["concert_id"]
+        ]
         item["artists"] = [artists[aid] for aid in artist_ids if aid in artists]
         results.append(item)
     return results
 
 
 def get_concert_by_id(concert_id):
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                f"""
+                {_CONCERT_SELECT_SQL}
+                WHERE c.concert_id = %s
+                GROUP BY c.concert_id, f.festival_name
+                """,
+                (concert_id,),
+            ).fetchone()
     return next((c for c in get_concerts() if c["concert_id"] == concert_id), None)
 
 
-def _save_concert_artists(concert_id, artist_ids, performance_time):
-    valid_ids = {artist["artist_id"] for artist in get_artists()}
-    clean_ids = [aid for aid in dict.fromkeys(artist_ids) if aid in valid_ids]
-
-    if supabase:
-        supabase.table("concert_artists").delete().eq("concert_id", concert_id).execute()
-        if clean_ids:
-            rows = [
-                {
-                    "concert_id": concert_id,
-                    "artist_id": aid,
-                    "performance_time": performance_time,
-                }
-                for aid in clean_ids
-            ]
-            supabase.table("concert_artists").insert(rows).execute()
-        return
-
-    global CONCERT_ARTISTS
-    CONCERT_ARTISTS = [link for link in CONCERT_ARTISTS if link["concert_id"] != concert_id]
-    for aid in clean_ids:
-        CONCERT_ARTISTS.append({
-            "concert_artist_id": _next_id(CONCERT_ARTISTS, "concert_artist_id"),
-            "concert_id": concert_id,
-            "artist_id": aid,
-            "performance_time": performance_time,
-        })
+def _save_concert_artists_sql(conn, concert_id, artist_ids, performance_time):
+    conn.execute("DELETE FROM concert_artists WHERE concert_id = %s", (concert_id,))
+    for artist_id in dict.fromkeys(artist_ids):
+        conn.execute(
+            """
+            INSERT INTO concert_artists (concert_id, artist_id, performance_time)
+            VALUES (%s, %s, %s)
+            """,
+            (concert_id, artist_id, performance_time),
+        )
 
 
 def add_concert(festival_id, concert_name, concert_date, venue, artist_ids):
     timestamp_str = str(concert_date).replace("T", " ")
-    if supabase:
-        created = (
-            supabase.table("concerts")
-            .insert({
-                "festival_id": festival_id,
-                "concert_name": concert_name,
-                "concert_date": timestamp_str,
-                "venue": venue,
-            })
-            .execute()
-            .data[0]
-        )
-        _save_concert_artists(created["concert_id"], artist_ids, timestamp_str)
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            with conn.transaction():
+                created = conn.execute(
+                    """
+                    INSERT INTO concerts (festival_id, concert_name, concert_date, venue)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING concert_id
+                    """,
+                    (festival_id, concert_name, timestamp_str, venue),
+                ).fetchone()
+                _save_concert_artists_sql(conn, created["concert_id"], artist_ids, timestamp_str)
         return get_concert_by_id(created["concert_id"])
 
+    global CONCERT_ARTISTS
     concert = {
         "concert_id": _next_id(CONCERTS, "concert_id"),
         "festival_id": festival_id,
@@ -555,24 +630,38 @@ def add_concert(festival_id, concert_name, concert_date, venue, artist_ids):
         "venue": venue,
     }
     CONCERTS.append(concert)
-    _save_concert_artists(concert["concert_id"], artist_ids, timestamp_str)
+    valid_ids = {artist["artist_id"] for artist in ARTISTS}
+    for aid in dict.fromkeys(artist_ids):
+        if aid in valid_ids:
+            CONCERT_ARTISTS.append({
+                "concert_artist_id": _next_id(CONCERT_ARTISTS, "concert_artist_id"),
+                "concert_id": concert["concert_id"],
+                "artist_id": aid,
+                "performance_time": timestamp_str,
+            })
     return get_concert_by_id(concert["concert_id"])
 
 
 def update_concert(concert_id, festival_id, concert_name, concert_date, venue, artist_ids):
     timestamp_str = str(concert_date).replace("T", " ")
-    if supabase:
-        if not get_concert_by_id(concert_id):
-            return None
-        supabase.table("concerts").update({
-            "festival_id": festival_id,
-            "concert_name": concert_name,
-            "concert_date": timestamp_str,
-            "venue": venue,
-        }).eq("concert_id", concert_id).execute()
-        _save_concert_artists(concert_id, artist_ids, timestamp_str)
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            with conn.transaction():
+                updated = conn.execute(
+                    """
+                    UPDATE concerts
+                    SET festival_id = %s, concert_name = %s, concert_date = %s, venue = %s
+                    WHERE concert_id = %s
+                    RETURNING concert_id
+                    """,
+                    (festival_id, concert_name, timestamp_str, venue, concert_id),
+                ).fetchone()
+                if not updated:
+                    return None
+                _save_concert_artists_sql(conn, concert_id, artist_ids, timestamp_str)
         return get_concert_by_id(concert_id)
 
+    global CONCERT_ARTISTS
     concert = _find_by_pk(CONCERTS, "concert_id", concert_id)
     if not concert:
         return None
@@ -582,18 +671,30 @@ def update_concert(concert_id, festival_id, concert_name, concert_date, venue, a
         "concert_date": timestamp_str,
         "venue": venue,
     })
-    _save_concert_artists(concert_id, artist_ids, timestamp_str)
+    CONCERT_ARTISTS = [link for link in CONCERT_ARTISTS if link["concert_id"] != concert_id]
+    valid_ids = {artist["artist_id"] for artist in ARTISTS}
+    for aid in dict.fromkeys(artist_ids):
+        if aid in valid_ids:
+            CONCERT_ARTISTS.append({
+                "concert_artist_id": _next_id(CONCERT_ARTISTS, "concert_artist_id"),
+                "concert_id": concert_id,
+                "artist_id": aid,
+                "performance_time": timestamp_str,
+            })
     return get_concert_by_id(concert_id)
 
 
 def delete_concert(concert_id):
-    if supabase:
-        if not get_concert_by_id(concert_id):
-            return False
-        supabase.table("tickets").delete().eq("concert_id", concert_id).execute()
-        supabase.table("concert_artists").delete().eq("concert_id", concert_id).execute()
-        supabase.table("concerts").delete().eq("concert_id", concert_id).execute()
-        return True
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            with conn.transaction():
+                conn.execute("DELETE FROM tickets WHERE concert_id = %s", (concert_id,))
+                conn.execute("DELETE FROM concert_artists WHERE concert_id = %s", (concert_id,))
+                deleted = conn.execute(
+                    "DELETE FROM concerts WHERE concert_id = %s RETURNING concert_id",
+                    (concert_id,),
+                ).fetchone()
+        return deleted is not None
 
     global CONCERTS, CONCERT_ARTISTS, TICKETS
     if not _find_by_pk(CONCERTS, "concert_id", concert_id):
@@ -608,16 +709,25 @@ def delete_concert(concert_id):
 # TICKETS
 # ------------------------------------------------------------------
 
+_TICKET_SELECT_SQL = """
+    SELECT t.ticket_id, t.concert_id, t.customer_name, t.ticket_type,
+           t.price::float AS price, t.purchase_date,
+           COALESCE(c.concert_name, 'Concert deleted') AS concert_name,
+           COALESCE(f.festival_name, 'Festival deleted') AS festival_name
+    FROM tickets t
+    LEFT JOIN concerts c ON t.concert_id = c.concert_id
+    LEFT JOIN festivals f ON c.festival_id = f.festival_id
+"""
+
+
 def get_tickets():
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(f"{_TICKET_SELECT_SQL} ORDER BY t.ticket_id").fetchall()
+
     concerts = {c["concert_id"]: c for c in get_concerts()}
-
-    if supabase:
-        tickets_raw = supabase.table("tickets").select("*").order("ticket_id").execute().data
-    else:
-        tickets_raw = deepcopy(TICKETS)
-
     results = []
-    for ticket in tickets_raw:
+    for ticket in TICKETS:
         item = dict(ticket)
         item["price"] = float(item["price"])
         concert = concerts.get(ticket["concert_id"])
@@ -628,23 +738,26 @@ def get_tickets():
 
 
 def get_ticket_by_id(ticket_id):
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            return conn.execute(
+                f"{_TICKET_SELECT_SQL} WHERE t.ticket_id = %s",
+                (ticket_id,),
+            ).fetchone()
     return next((t for t in get_tickets() if t["ticket_id"] == ticket_id), None)
 
 
 def add_ticket(concert_id, customer_name, ticket_type, price, purchase_date):
-    if supabase:
-        created = (
-            supabase.table("tickets")
-            .insert({
-                "concert_id": concert_id,
-                "customer_name": customer_name,
-                "ticket_type": ticket_type,
-                "price": price,
-                "purchase_date": str(purchase_date),
-            })
-            .execute()
-            .data[0]
-        )
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            created = conn.execute(
+                """
+                INSERT INTO tickets (concert_id, customer_name, ticket_type, price, purchase_date)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING ticket_id
+                """,
+                (concert_id, customer_name, ticket_type, price, str(purchase_date)),
+            ).fetchone()
         return get_ticket_by_id(created["ticket_id"])
 
     ticket = {
@@ -660,13 +773,127 @@ def add_ticket(concert_id, customer_name, ticket_type, price, purchase_date):
 
 
 def delete_ticket(ticket_id):
-    if supabase:
-        if not get_ticket_by_id(ticket_id):
-            return False
-        supabase.table("tickets").delete().eq("ticket_id", ticket_id).execute()
-        return True
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            deleted = conn.execute(
+                "DELETE FROM tickets WHERE ticket_id = %s RETURNING ticket_id",
+                (ticket_id,),
+            ).fetchone()
+        return deleted is not None
 
     global TICKETS
     before = len(TICKETS)
     TICKETS = [t for t in TICKETS if t["ticket_id"] != ticket_id]
     return len(TICKETS) < before
+
+
+# ------------------------------------------------------------------
+# REPORTS (SQL AGGREGATIONS)
+# ------------------------------------------------------------------
+
+def get_reports():
+    if DATABASE_URL:
+        with _get_connection() as conn:
+            totals = conn.execute(
+                """
+                SELECT COUNT(*)::int AS total_tickets,
+                       COALESCE(SUM(price), 0)::float AS revenus_totaux
+                FROM tickets
+                """
+            ).fetchone()
+            concert_rows = conn.execute(
+                """
+                SELECT c.concert_id, c.festival_id, c.concert_name, c.concert_date, c.venue,
+                       COALESCE(f.festival_name, 'Festival deleted') AS festival,
+                       COUNT(t.ticket_id)::int AS nombre_tickets,
+                       COALESCE(SUM(t.price), 0)::float AS revenus
+                FROM concerts c
+                LEFT JOIN festivals f ON c.festival_id = f.festival_id
+                LEFT JOIN tickets t ON c.concert_id = t.concert_id
+                GROUP BY c.concert_id, f.festival_name
+                ORDER BY c.concert_id
+                """
+            ).fetchall()
+            festival_rows = conn.execute(
+                """
+                SELECT f.festival_id, f.festival_name, f.location, f.start_date, f.end_date,
+                       COUNT(DISTINCT c.concert_id)::int AS nombre_concerts,
+                       COUNT(t.ticket_id)::int AS nombre_tickets,
+                       COALESCE(SUM(t.price), 0)::float AS revenus
+                FROM festivals f
+                LEFT JOIN concerts c ON f.festival_id = c.festival_id
+                LEFT JOIN tickets t ON c.concert_id = t.concert_id
+                GROUP BY f.festival_id
+                ORDER BY f.festival_id
+                """
+            ).fetchall()
+
+        return {
+            "total_tickets": totals["total_tickets"],
+            "revenus_totaux": totals["revenus_totaux"],
+            "rapport_concerts": [
+                {
+                    "concert": {
+                        "concert_id": row["concert_id"],
+                        "festival_id": row["festival_id"],
+                        "concert_name": row["concert_name"],
+                        "concert_date": row["concert_date"],
+                        "venue": row["venue"],
+                        "festival_name": row["festival"],
+                        "artists": [],
+                    },
+                    "festival": row["festival"],
+                    "nombre_tickets": row["nombre_tickets"],
+                    "revenus": row["revenus"],
+                }
+                for row in concert_rows
+            ],
+            "rapport_festivals": [
+                {
+                    "festival": {
+                        "festival_id": row["festival_id"],
+                        "festival_name": row["festival_name"],
+                        "location": row["location"],
+                        "start_date": row["start_date"],
+                        "end_date": row["end_date"],
+                    },
+                    "nombre_concerts": row["nombre_concerts"],
+                    "nombre_tickets": row["nombre_tickets"],
+                    "revenus": row["revenus"],
+                }
+                for row in festival_rows
+            ],
+        }
+
+    concerts = get_concerts()
+    festivals = get_festivals()
+    tickets = get_tickets()
+    return {
+        "total_tickets": len(tickets),
+        "revenus_totaux": sum(t["price"] for t in tickets),
+        "rapport_concerts": [
+            {
+                "concert": concert,
+                "festival": concert["festival_name"],
+                "nombre_tickets": len([t for t in tickets if t["concert_id"] == concert["concert_id"]]),
+                "revenus": sum(t["price"] for t in tickets if t["concert_id"] == concert["concert_id"]),
+            }
+            for concert in concerts
+        ],
+        "rapport_festivals": [
+            {
+                "festival": festival,
+                "nombre_concerts": len([c for c in concerts if c["festival_id"] == festival["festival_id"]]),
+                "nombre_tickets": len([
+                    t for t in tickets
+                    if t["concert_id"] in {c["concert_id"] for c in concerts if c["festival_id"] == festival["festival_id"]}
+                ]),
+                "revenus": sum(
+                    t["price"] for t in tickets
+                    if t["concert_id"] in {c["concert_id"] for c in concerts if c["festival_id"] == festival["festival_id"]}
+                ),
+            }
+            for festival in festivals
+        ],
+    }
+

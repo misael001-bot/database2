@@ -383,35 +383,5 @@ def delete_ticket(ticket_id: int):
 
 @app.get("/reports", tags=["Reports"])
 def get_reports():
-    """Generate ticket sales and revenue summaries by concert and by festival."""
-    concerts = db.get_concerts()
-    festivals = db.get_festivals()
-    tickets = db.get_tickets()
-
-    rapport_concerts = []
-    for concert in concerts:
-        concert_tickets = [t for t in tickets if t["concert_id"] == concert["concert_id"]]
-        rapport_concerts.append({
-            "concert": concert,
-            "festival": concert["festival_name"],
-            "nombre_tickets": len(concert_tickets),
-            "revenus": sum(t["price"] for t in concert_tickets),
-        })
-
-    rapport_festivals = []
-    for festival in festivals:
-        concert_ids = {c["concert_id"] for c in concerts if c["festival_id"] == festival["festival_id"]}
-        festival_tickets = [t for t in tickets if t["concert_id"] in concert_ids]
-        rapport_festivals.append({
-            "festival": festival,
-            "nombre_concerts": len(concert_ids),
-            "nombre_tickets": len(festival_tickets),
-            "revenus": sum(t["price"] for t in festival_tickets),
-        })
-
-    return {
-        "total_tickets": len(tickets),
-        "revenus_totaux": sum(t["price"] for t in tickets),
-        "rapport_concerts": rapport_concerts,
-        "rapport_festivals": rapport_festivals,
-    }
+    """Generate ticket sales and revenue summaries using SQL aggregations."""
+    return db.get_reports()

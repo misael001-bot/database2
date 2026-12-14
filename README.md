@@ -39,11 +39,12 @@ python app.py
 - Frontend: http://127.0.0.1:5000
 - FastAPI Swagger Docs: http://127.0.0.1:8000/docs
 
-## Connect Supabase
+## Connect Supabase (PostgreSQL SQL)
 
 1. Copy `.env.example` to `.env`.
 2. Run `backend/schema.sql` inside your Supabase **SQL Editor**.
-3. Fill in `SUPABASE_URL` and `SUPABASE_KEY` in `.env` and restart the FastAPI server.
+3. In Supabase, click **Connect** (top bar) → **Session pooler** and copy the PostgreSQL URI into `DATABASE_URL` in `.env` (replace `[YOUR-PASSWORD]` with your database password).
+4. Restart the FastAPI server (`http://127.0.0.1:8000/` will show `"database_mode": "Supabase"`).
 
 ## Demo accounts
 
