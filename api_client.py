@@ -6,7 +6,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/")
+if API_BASE_URL and not API_BASE_URL.startswith(("http://", "https://")):
+    API_BASE_URL = f"https://{API_BASE_URL}"
 REQUEST_TIMEOUT = int(os.getenv("API_TIMEOUT", "30"))
 
 

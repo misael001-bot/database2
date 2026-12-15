@@ -46,6 +46,16 @@ python app.py
 3. In Supabase, click **Connect** (top bar) → **Session pooler** and copy the PostgreSQL URI into `DATABASE_URL` in `.env` (replace `[YOUR-PASSWORD]` with your database password).
 4. Restart the FastAPI server (`http://127.0.0.1:8000/` will show `"database_mode": "Supabase"`).
 
+## Deploy on Render (single service)
+
+1. Push your project to GitHub (make sure `.env` is not committed).
+2. On Render, create **one Web Service** (`Python 3`):
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `python start.py`
+3. Add these **Environment Variables** on Render:
+   - `DATABASE_URL` = your Supabase Session/Transaction Pooler URI
+   - `FLASK_SECRET_KEY` = any random secret string
+
 ## Demo accounts
 
 | Role | Username | Password |
