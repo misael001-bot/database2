@@ -148,7 +148,11 @@ def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
-        utilisateur = data.authenticate_user(username, password)
+        try:
+            utilisateur = data.authenticate_user(username, password)
+        except data.ApiError as exc:
+            flash(str(exc), "danger")
+            return render_template("login.html")
         if utilisateur:
             session.clear()
             session["user_id"] = utilisateur["id"]

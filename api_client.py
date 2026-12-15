@@ -19,6 +19,10 @@ class BackendUnavailableError(Exception):
 class ApiError(Exception):
     """Raised when the FastAPI server returns a validation or business error."""
 
+    def __init__(self, detail, status_code=400):
+        super().__init__(detail)
+        self.status_code = status_code
+
 
 def _request(method, path, **kwargs):
     """Send an HTTP request to FastAPI and return parsed JSON (or None on 404)."""
@@ -35,14 +39,15 @@ def _request(method, path, **kwargs):
         return None
 
     if response.status_code >= 400:
-        detail = "Request failed."
+        detail = f"Backend error ({response.status_code})."
         try:
             body = response.json()
             if isinstance(body, dict) and "detail" in body:
                 detail = str(body["detail"])
         except ValueError:
-            pass
-        raise ApiError(detail)
+            if response.text:
+                detail = response.text[:200]
+        raise ApiError(detail, status_code=response.status_code)
 
     return response.json()
 
@@ -124,8 +129,10 @@ def authenticate_user(username, password):
             json={"username": username, "password": password},
         )
         return _map_user(result["user"]) if result else None
-    except ApiError:
-        return None
+    except ApiError as exc:
+        if exc.status_code == 401:
+            return None
+        raise
 
 
 def get_roles():

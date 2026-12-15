@@ -3,8 +3,9 @@
 from datetime import date
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 try:
     from backend import database as db
@@ -27,6 +28,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+def unhandled_exception_handler(_request: Request, exc: Exception):
+    """Return readable JSON error details (e.g. if DATABASE_URL fails to connect)."""
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": f"Database/server error: {exc}"},
+    )
 
 MODULES_BY_ROLE = {
     "Admin": ["festivals", "concerts", "artistes", "tickets", "rapports", "utilisateurs"],
